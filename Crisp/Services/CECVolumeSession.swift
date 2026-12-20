@@ -1,70 +1,49 @@
 import Foundation
 import os
 
-/// Executes the plan for one connection. A replacement session on the same
+/// Serializes remote key presses for one connection. A replacement session on the same
 /// controller must wait for the previous session's last key release.
 @MainActor
 final class CECVolumeSession {
     private static let log = Logger(subsystem: "com.crisp.app", category: "volume")
     private static var queues: [String: DispatchSerialQueue] = [:]
     private let link: Link
-    private let update: (CECVolumePlan.Outcome) -> Void
-    private var plan = CECVolumePlan()
+    private var keys = CECKeyQueue()
     private var task: Task<Void, Never>?
+    private var ready = false
 
-    var onKeyPreview: ((Double) -> Void)?
-    var confirmed: CECVolume.Status? { plan.confirmed }
-
-    init(controller: String, update: @escaping (CECVolumePlan.Outcome) -> Void) {
+    init(controller: String) {
         let queue = Self.queues[controller] ?? DispatchSerialQueue(label: "com.crisp.app.cec.\(controller)")
         Self.queues[controller] = queue
         link = Link(controller: controller, queue: queue)
-        self.update = update
+    }
+
+    /// Probe once per connection. Volume, mute and feedback then belong to the TV.
+    func probe(_ completion: @escaping (Bool) -> Void) {
+        guard task == nil else { return }
+        task = Task { [weak self, link] in
+            let supported = (try? await link.read()) != nil
+            guard let self, !Task.isCancelled else { return }
+            self.ready = supported
+            completion(supported)
+        }
+    }
+
+    func press(_ key: CECVolume.Key) {
+        guard ready, keys.enqueue(key) else { return }
+        task = Task { [weak self, link] in
+            while !Task.isCancelled, let key = self?.keys.active {
+                let success = (try? await link.press(key)) != nil
+                if !success && !Task.isCancelled { Self.log.notice("CEC volume transmission failed") }
+                self?.keys.finished(success: success)
+            }
+        }
     }
 
     func invalidate() {
+        ready = false
         task?.cancel()
-        plan.invalidate()
-    }
-
-    @discardableResult
-    func submit(_ request: CECVolumePlan.Request, shown: Int? = nil) -> Bool {
-        let previous = plan.revision
-        let accepted = plan.submit(request, shown: shown)
-        if previous != plan.revision { execute() }
-        return accepted
-    }
-
-    private func execute() {
-        task?.cancel()
-        let ticket = plan.revision, work = plan.work, extended = plan.afterBurst
-        guard work != .idle else { return }
-        if case .press = work, let level = plan.keyPreview {
-            onKeyPreview?(level)
-            Self.log.info("CEC key dispatched, preview \(level, privacy: .public)")
-        }
-        task = Task { [weak self, link] in
-            let reply: CECVolumePlan.Reply
-            switch work {
-            case .idle: return
-            case .read(let delay):
-                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
-                reply = .status(try? await link.read(afterBurst: extended))
-            case .press(let key):
-                reply = .pressed((try? await link.press(key)) != nil)
-            }
-            guard let self, !Task.isCancelled else { return }
-            if case .status(let status?) = reply {
-                Self.log.info("CEC audio report \(status.level, privacy: .public)")
-            } else if case .pressed(false) = reply {
-                Self.log.notice("CEC volume transmission failed")
-            }
-            if let outcome = self.plan.complete(ticket, reply) {
-                self.update(outcome)
-            } else {
-                self.execute()
-            }
-        }
+        keys = CECKeyQueue()
     }
 
     /// Blocking AUX calls run on a dedicated serial queue. Cache only the
@@ -93,8 +72,8 @@ final class CECVolumeSession {
             #endif
         }
 
-        func read(afterBurst: Bool) throws -> CECVolume.Status {
-            try wire().status(afterBurst: afterBurst)
+        func read() throws -> CECVolume.Status {
+            try wire().status()
         }
 
         func press(_ key: CECVolume.Key) throws {

@@ -93,7 +93,6 @@ targets:
       - path: Crisp/Models/ReconnectableDisplays.swift
       - path: Crisp/Models/DDCVolumeMax.swift
       - path: Crisp/Models/CECVolume.swift
-      - path: Crisp/Models/CECVolumePlan.swift
       - path: Crisp/Models/VolumeKeyRouting.swift
       - path: Crisp/Models/EdgeCrossing.swift
       - path: Crisp/Models/StatusItemMirror.swift

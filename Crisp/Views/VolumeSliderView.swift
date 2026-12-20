@@ -1,7 +1,10 @@
 import SwiftUI
 
-/// DDC writes coalesce during a drag. CEC uses relative presses, so commit
-/// only the final destination and dim the track until the TV confirms it.
+/// Speaker volume slider for external monitors with DDC volume (VCP 0x62),
+/// shown under the brightness slider only once the probe confirmed support
+/// (issue #23). Writes go through VolumeService's coalesced writer, so drags
+/// don't flood the I2C bus that brightness shares. No click-glide like the
+/// brightness slider: audio has no reason to fade, a jump is correct.
 struct VolumeSliderView: View {
     @ObservedObject var display: DisplayInfo
     @State private var localVolume: Double = 0
@@ -13,31 +16,28 @@ struct VolumeSliderView: View {
 
             Slider(value: $localVolume, in: 0...100) { editing in
                 isDragging = editing
-                VolumeService.shared.drag(localVolume, phase: editing ? .began : .ended, for: display)
+                if !editing {
+                    VolumeService.shared.setVolume(localVolume, for: display)
+                }
             }
             // Same size as the brightness slider above it (docs/ui-notes.md).
             .controlSize(SystemLook.isMacOS27OrLater ? .regular : .small)
-            .opacity(display.cecTarget == nil || isDragging ? 1 : 0.65)
             .accessibilityLabel("Speaker volume")
             .accessibilityValue("\(Int(localVolume))%")
             .onChange(of: localVolume) { _, newValue in
                 guard isDragging else { return }
-                VolumeService.shared.drag(newValue, phase: .changed, for: display)
+                VolumeService.shared.setVolume(newValue, for: display)
             }
 
             BrightnessStepButton(systemName: "speaker.wave.3.fill") { step(volumeStep) }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        .task(id: display.displayID) { localVolume = display.sliderVolume }
-        .onChange(of: display.sliderVolume) { _, newValue in
+        .task(id: display.displayID) { localVolume = display.volume }
+        .onChange(of: display.volume) { _, newValue in
             // External change (volume keys, a probe adopting the OSD level).
             if !isDragging && abs(newValue - localVolume) >= 0.1 {
-                if display.usesCECVolume {
-                    withAnimation(.easeOut(duration: 0.18)) { localVolume = newValue }
-                } else {
-                    localVolume = newValue
-                }
+                localVolume = newValue
             }
         }
     }
@@ -46,11 +46,7 @@ struct VolumeSliderView: View {
     private var volumeStep: Double { 100.0 / 16.0 }
 
     private func step(_ delta: Double) {
-        if display.usesCECVolume {
-            VolumeService.shared.stepVolume(for: display, up: delta > 0, fine: false)
-        } else {
-            VolumeService.shared.setVolume(display.volume + delta, for: display)
-        }
+        VolumeService.shared.setVolume(display.volume + delta, for: display)
     }
 }
 
@@ -64,7 +60,7 @@ struct CombinedVolumeBlock: View {
     static func isShown(_ displays: [DisplayInfo]) -> Bool {
         let settings = SettingsService.shared
         return settings.showCombinedVolume && settings.showVolumeSliders
-            && displays.filter { !$0.isBuiltin && $0.volumeSupported }.count > 1
+            && displays.filter { !$0.isBuiltin && $0.hasVolumeSlider }.count > 1
     }
 
     var body: some View {
@@ -83,12 +79,12 @@ struct CombinedVolumeSliderView: View {
     @State private var localVolume: Double = 0
     @State private var isDragging: Bool = false
 
-    private var speakers: [DisplayInfo] { displays.filter(\.volumeSupported) }
+    private var speakers: [DisplayInfo] { displays.filter(\.hasVolumeSlider) }
 
     private var averageVolume: Double {
         let speakers = speakers
         guard !speakers.isEmpty else { return 0 }
-        return speakers.map(\.sliderVolume).reduce(0, +) / Double(speakers.count)
+        return speakers.map(\.volume).reduce(0, +) / Double(speakers.count)
     }
 
     var body: some View {
@@ -97,14 +93,14 @@ struct CombinedVolumeSliderView: View {
 
             Slider(value: $localVolume, in: 0...100) { editing in
                 isDragging = editing
-                setAll(localVolume, phase: editing ? .began : .ended)
+                if !editing { setAll(localVolume) }
             }
             .controlSize(SystemLook.isMacOS27OrLater ? .regular : .small)
             .accessibilityLabel("Combined speaker volume")
             .accessibilityValue("\(Int(localVolume))%")
             .onChange(of: localVolume) { _, newValue in
                 guard isDragging else { return }
-                setAll(newValue, phase: .changed)
+                setAll(newValue)
             }
 
             BrightnessStepButton(systemName: "speaker.wave.3.fill") { step(volumeStep) }
@@ -130,9 +126,9 @@ struct CombinedVolumeSliderView: View {
         setAll(localVolume)
     }
 
-    private func setAll(_ volume: Double, phase: VolumeService.DragPhase = .ended) {
+    private func setAll(_ volume: Double) {
         for display in speakers {
-            VolumeService.shared.drag(volume, phase: phase, for: display)
+            VolumeService.shared.setVolume(volume, for: display)
         }
     }
 }
@@ -145,6 +141,6 @@ private struct VolumeProbe: View {
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
-            .onChange(of: display.sliderVolume) { _, _ in onChange() }
+            .onChange(of: display.volume) { _, _ in onChange() }
     }
 }

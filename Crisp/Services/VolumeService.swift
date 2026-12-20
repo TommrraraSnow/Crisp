@@ -57,14 +57,13 @@ final class VolumeService: ObservableObject {
             if !rememberedCapable.contains(uuid) { forcedCapable.insert(uuid) }
         } else {
             invalidate(for: display.displayID)
-            display.usesCECVolume = false
             wakeProbes.remove(uuid)
             disabled.insert(uuid)
             forcedCapable.remove(uuid)
         }
         UserDefaults.standard.set(Array(forcedCapable), forKey: forcedKey)
         UserDefaults.standard.set(Array(disabled), forKey: disabledKey)
-        display.volumeSupported = on
+        display.volumeBackend = on && rememberedCapable.contains(uuid) ? .ddc : nil
         if on { refreshVolume(for: display) }
     }
 
@@ -90,11 +89,10 @@ final class VolumeService: ObservableObject {
         sleeping = true
         for session in cec.values { session.invalidate() }
         cec.removeAll()
-        for display in DisplayManagerAccessor.shared.displays where display.usesCECVolume {
+        for display in DisplayManagerAccessor.shared.displays where display.volumeBackend == .cec {
             probes.invalidate(displayID: display.displayID)
             wakeProbes.insert(display.displayUUID)
-            display.usesCECVolume = false
-            display.volumeSupported = false
+            display.volumeBackend = nil
         }
     }
 
@@ -111,68 +109,40 @@ final class VolumeService: ObservableObject {
         }
     }
 
+    /// Only unverified devices need a probe. CEC buttons have no level to refresh.
     func panelOpened(_ displays: [DisplayInfo]) {
-        for display in displays where !display.isBuiltin {
-            if display.usesCECVolume {
-                cec[display.displayID]?.submit(.read)
-            } else if !display.volumeSupported {
-                refreshVolume(for: display)
-            }
+        for display in displays where !display.isBuiltin && !display.volumeSupported {
+            refreshVolume(for: display)
         }
     }
 
     private func probeCEC(_ display: DisplayInfo) {
-        #if arch(arm64)
         let id = display.displayID
-        guard !sleeping, !display.ddcOff, !disabled.contains(display.displayUUID),
-              !rememberedCapable.contains(display.displayUUID),
-              let path = DDCService.shared.channelLocation(for: id),
-              let controller = VolumeKeyRouting.displayController(inRegistryPath: path) else { return }
-        guard cec[id] == nil else { return }
         let uuid = display.displayUUID
-        let session = CECVolumeSession(controller: controller) { [weak display, weak self] outcome in
-            guard let self, let display, display.displayUUID == uuid else { return }
-            self.apply(outcome, to: display)
-        }
-        session.onKeyPreview = { [weak display] level in
-            guard let display, display.displayUUID == uuid else { return }
-            display.cecTarget = nil
-            display.cecMuted = false
-            display.volume = level
-        }
-        cec[id] = session
-        session.submit(.read)
-        #endif
-    }
-
-    private func apply(_ outcome: CECVolumePlan.Outcome, to display: DisplayInfo) {
-        let id = display.displayID
-        switch outcome {
-        case .unsupported:
-            cec.removeValue(forKey: id)?.invalidate()
-        case .unconfirmed:
-            // End the pending UI state without treating a timeout as a
-            // measurement or withdrawing a previously verified backend.
-            display.cecTarget = nil
-            if let last = cec[id]?.confirmed {
-                display.volume = Double(last.level)
-                display.cecMuted = last.muted
-            }
-            Self.log.notice("display \(id, privacy: .public): CEC audio status unavailable after retries")
-        case .confirmed(let status):
-            if !display.usesCECVolume {
-                Self.log.notice("display \(id, privacy: .public): TV answered Give Audio Status, using CEC volume")
-                wakeProbes.remove(display.displayUUID)
-                if forcedCapable.remove(display.displayUUID) != nil {
-                    UserDefaults.standard.set(Array(forcedCapable), forKey: forcedKey)
+        guard !sleeping, !rememberedCapable.contains(uuid), cec[id] == nil else { return }
+        #if arch(arm64)
+        if let path = DDCService.shared.channelLocation(for: id),
+           let controller = VolumeKeyRouting.displayController(inRegistryPath: path) {
+            let session = CECVolumeSession(controller: controller)
+            cec[id] = session
+            session.probe { [weak display, weak self] supported in
+                guard let self, let display, display.displayUUID == uuid else { return }
+                guard supported else {
+                    self.cec.removeValue(forKey: id)?.invalidate()
+                    if self.forcedCapable.contains(uuid) { display.volumeBackend = .ddc }
+                    return
                 }
-                display.usesCECVolume = true
+                self.wakeProbes.remove(uuid)
+                if self.forcedCapable.remove(uuid) != nil {
+                    UserDefaults.standard.set(Array(self.forcedCapable), forKey: self.forcedKey)
+                }
+                Self.log.notice("display \(id, privacy: .public): TV answered Give Audio Status, using CEC keys")
+                display.volumeBackend = .cec
             }
-            display.cecMuted = status.muted
-            display.volume = Double(status.level)
-            display.cecTarget = nil
-            display.volumeSupported = true
+            return
         }
+        #endif
+        if forcedCapable.contains(uuid) { display.volumeBackend = .ddc }
     }
 
     // MARK: - Probe
@@ -181,12 +151,9 @@ final class VolumeService: ObservableObject {
     func refreshVolume(for display: DisplayInfo) {
         guard !display.isBuiltin, !display.ddcOff, !DDCService.isOff(display.displayID),
               !disabled.contains(display.displayUUID) else { return }
-        // Seed from memory (or the user's force override) so a failed probe
-        // can't hide the feature; the read below still adopts the monitor's
-        // current level whenever it works.
-        if rememberedCapable.contains(display.displayUUID) || forcedCapable.contains(display.displayUUID) {
-            display.volumeSupported = true
-        }
+        // Preserve a known DDC monitor through a transient read failure.
+        if display.volumeBackend == .cec { return }
+        if rememberedCapable.contains(display.displayUUID) { display.volumeBackend = .ddc }
         let id = display.displayID
         let uuid = display.displayUUID
         let token = probes.nextRequest(for: id)
@@ -200,13 +167,12 @@ final class VolumeService: ObservableObject {
                 }
                 self.wakeProbes.remove(uuid)
                 self.cec.removeValue(forKey: id)?.invalidate()
-                display.usesCECVolume = false
                 let volumeMax = DDCVolumeMax.from(result.max)
                 if !self.rememberedCapable.contains(uuid) {
                     Self.log.notice("\(display.name, privacy: .public): volume probe ok \(result.current, privacy: .public)/\(volumeMax, privacy: .public), slider shown")
                 }
                 self.ddcMax[id] = volumeMax
-                display.volumeSupported = true
+                display.volumeBackend = .ddc
                 self.rememberCapable(uuid)
                 // Adopt the hardware level only while our writer is idle, so a
                 // stale cached read never fights an in-flight drag.
@@ -227,50 +193,24 @@ final class VolumeService: ObservableObject {
     /// latest value wins, writes paced to the MCCS ~50ms spacing so slider
     /// drags don't flood the I2C bus that brightness shares.
     func setVolume(_ percent: Double, for display: DisplayInfo) {
-        guard display.volumeSupported else { return }
+        guard display.volumeBackend == .ddc else { return }
         let clamped = max(0.0, min(100.0, percent))
-        if display.usesCECVolume {
-            let target = Int(clamped.rounded())
-            display.cecTarget = target
-            cec[display.displayID]?.submit(.target(target))
-            return
-        }
         display.volume = clamped
         pending[display.displayID] = clamped
         pump(for: display.displayID)
     }
 
-    enum DragPhase { case began, changed, ended }
-
-    /// Both the panel and the OSD preview CEC locally and commit on release.
-    func drag(_ percent: Double, phase: DragPhase, for display: DisplayInfo) {
-        switch phase {
-        case .began:
-            if display.usesCECVolume { cec[display.displayID]?.submit(.beginDrag) }
-        case .changed:
-            if !display.usesCECVolume { setVolume(percent, for: display) }
-        case .ended:
-            setVolume(percent, for: display)
-        }
-    }
-
-    func stepVolume(for display: DisplayInfo, up: Bool, fine: Bool) {
-        if display.usesCECVolume {
-            guard let session = cec[display.displayID] else { return }
-            let key: CECVolume.Key = up ? .up : .down
-            session.submit(.key(key), shown: Int(display.sliderVolume.rounded()))
+    func stepVolume(for display: DisplayInfo, up: Bool, fine: Bool = false) {
+        if display.volumeBackend == .cec {
+            cec[display.displayID]?.press(up ? .up : .down)
         } else {
             setVolume(BrightnessKeySteps.next(from: display.volume, up: up, fine: fine), for: display)
         }
     }
 
-    /// DDC mute key behavior: at zero, restore the remembered pre-mute level (or
-    /// 25 if there is none); otherwise remember the level and drop to zero.
     func toggleMute(for display: DisplayInfo) {
-        if display.usesCECVolume {
-            guard cec[display.displayID]?.submit(.key(.mute)) == true else { return }
-            display.cecTarget = nil
-            display.cecMuted.toggle()
+        if display.volumeBackend == .cec {
+            cec[display.displayID]?.press(.mute)
             return
         }
         if display.volume <= 0 {

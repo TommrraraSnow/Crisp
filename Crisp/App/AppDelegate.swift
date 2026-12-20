@@ -375,14 +375,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             // The banner's own track, dragged with the pointer, goes to the
             // same services the keys use.
-            OSDBannerService.shared.onSlide = { [weak self] displayID, image, fraction, phase in
+            OSDBannerService.shared.onSlide = { [weak self] displayID, image, fraction in
                 guard let display = self?.displayManager.displays.first(where: { $0.displayID == displayID })
                 else { return }
                 switch image {
                 case .volume, .mute:
-                    VolumeService.shared.drag(fraction * 100, phase: phase, for: display)
+                    VolumeService.shared.setVolume(fraction * 100, for: display)
                 case .brightness, .eject:
-                    guard phase == .changed else { return }
                     let target = fraction * display.maxBrightness
                     display.brightness = target
                     Task { await BrightnessService.shared.setBrightness(target, for: display) }

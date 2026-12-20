@@ -23,19 +23,12 @@ class DisplayInfo: ObservableObject, Identifiable {
     /// 100 normally; above 100 while Extra Brightness (EDR upscaling) is enabled, where
     /// 100...maxBrightness maps to the EDR overlay boost instead of hardware.
     @Published var maxBrightness: Double = 100.0
-    /// DDC or CEC speaker volume 0–100. Meaningful only while volumeSupported.
+    /// Only DDC has a numeric control. CEC is a pair of remote keys.
+    enum VolumeBackend { case ddc, cec }
+    @Published var volumeBackend: VolumeBackend?
+    var volumeSupported: Bool { volumeBackend != nil }
+    var hasVolumeSlider: Bool { volumeBackend == .ddc }
     @Published var volume: Double = 0
-    /// Never persisted. CEC needs a fresh TV reply on each connection.
-    var usesCECVolume = false {
-        didSet { if !usesCECVolume { cecTarget = nil } }
-    }
-    /// A slider destination isn't a TV measurement. Keep the thumb under the
-    /// user's control while hardware feedback catches up.
-    @Published var cecTarget: Int?
-    var sliderVolume: Double { cecTarget.map(Double.init) ?? volume }
-    var cecMuted = false
-    /// Gates the volume slider and key routing.
-    @Published var volumeSupported: Bool = false
     /// The Hardware Control switch turned off: Crisp sends this display no DDC (#346).
     @Published var ddcOff: Bool = false
     @Published var availableModes: [DisplayMode]

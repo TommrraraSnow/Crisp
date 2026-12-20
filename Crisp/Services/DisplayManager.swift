@@ -156,8 +156,7 @@ class DisplayManager: ObservableObject {
             DDCService.shared.clearCache(for: display.displayID)
             display.ddcOff = DDCService.isOff(display.displayID)
             VolumeService.shared.invalidate(for: display.displayID)
-            display.usesCECVolume = false
-            display.volumeSupported = false
+            display.volumeBackend = nil
             VolumeService.shared.refreshVolume(for: display)
         }
     }

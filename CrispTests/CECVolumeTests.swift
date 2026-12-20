@@ -94,3 +94,43 @@ final class CECVolumeTests: XCTestCase {
         XCTAssertEqual(adapter.frames, [[0x80, 0x44, 0x41], [0x80, 0x45]])
     }
 }
+
+extension CECVolumeTests {
+    func testRapidInputIsBoundedAndReversalReplacesPendingKeys() {
+        var queue = CECKeyQueue()
+        let now = ContinuousClock.now
+        XCTAssertTrue(queue.enqueue(.up, now: now))
+        for _ in 0..<12 { XCTAssertFalse(queue.enqueue(.up, now: now)) }
+        for _ in 0..<4 {
+            XCTAssertEqual(queue.active, .up)
+            queue.finished(success: true, now: now)
+        }
+        XCTAssertNil(queue.active)
+
+        queue.enqueue(.up, now: now)
+        queue.enqueue(.up, now: now)
+        queue.enqueue(.down, now: now)
+        queue.finished(success: false, now: now)
+        XCTAssertEqual(queue.active, .down)
+        queue.finished(success: true, now: now)
+        XCTAssertNil(queue.active)
+    }
+
+    func testMuteDoesNotRepeatAndOldWheelInputExpires() {
+        var queue = CECKeyQueue()
+        let now = ContinuousClock.now
+        queue.enqueue(.up, now: now)
+        queue.enqueue(.up, now: now)
+        queue.enqueue(.mute, now: now)
+        queue.finished(success: true, now: now)
+        XCTAssertEqual(queue.active, .mute)
+        XCTAssertFalse(queue.enqueue(.mute, now: now))
+        queue.finished(success: true, now: now)
+        XCTAssertNil(queue.active)
+
+        queue.enqueue(.down, now: now)
+        queue.enqueue(.down, now: now)
+        queue.finished(success: true, now: now + .seconds(1))
+        XCTAssertNil(queue.active)
+    }
+}

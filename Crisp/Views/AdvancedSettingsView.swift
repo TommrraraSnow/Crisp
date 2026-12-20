@@ -21,7 +21,7 @@ struct AdvancedGeneralTab: View {
     /// The combined volume slider needs the volume sliders and two speakers.
     private var showsCombinedVolume: Bool {
         settings.showVolumeSliders
-            && physicalDisplays.filter { !$0.isBuiltin && $0.volumeSupported }.count > 1
+            && physicalDisplays.filter { !$0.isBuiltin && $0.hasVolumeSlider }.count > 1
     }
 
     /// The ratio relates the built-in to the externals, so it needs both to be on.

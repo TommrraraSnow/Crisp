@@ -92,15 +92,13 @@ struct CECVolume {
         Thread.sleep(forTimeInterval: 0.04)
     }
 
-    func status(afterBurst: Bool = false) throws -> Status {
-        // A receiver can spend seconds processing the queued keys. Wait for
-        // its reply rather than piling up duplicate queries behind them.
+    func status() throws -> Status {
         // macOS can consume the receive IRQ before we see it. If the last
         // packet already holds a level, get a different, read-only reply
         // first. Re-reading an unchanged buffer is never proof of life.
         if try io.read(0x3010, count: 2) == [source, 0x7a] {
             try send([0x8f]) // Give Device Power Status, no power change.
-            let deadline = ContinuousClock.now + .milliseconds(afterBurst ? 2_200 : 450)
+            let deadline = ContinuousClock.now + .milliseconds(450)
             while try io.read(0x3010, count: 2) == [source, 0x7a] {
                 try Task.checkCancellation()
                 guard .now < deadline else { throw Failure.noReply }
@@ -108,7 +106,7 @@ struct CECVolume {
             }
         }
         try send([0x71]) // Give Audio Status
-        let end = ContinuousClock.now + .milliseconds(afterBurst ? 2_200 : 700)
+        let end = ContinuousClock.now + .milliseconds(700)
         repeat {
             try Task.checkCancellation()
             let info = try byte(0x3002)
@@ -117,5 +115,35 @@ struct CECVolume {
             Thread.sleep(forTimeInterval: 0.01)
         } while .now < end
         throw Failure.noReply
+    }
+}
+
+/// At most one press on the wire and three waiting. A reversal or mute
+/// replaces the backlog, but the active key still gets its release.
+struct CECKeyQueue {
+    typealias Key = CECVolume.Key
+    private(set) var active: Key?
+    private var pending: [Key] = []
+    private var expiry = ContinuousClock.now
+
+    /// True only when the caller needs to start the transmitter.
+    @discardableResult
+    mutating func enqueue(_ key: Key, now: ContinuousClock.Instant = .now) -> Bool {
+        guard active != nil else {
+            active = key
+            return true
+        }
+        if key == .mute || pending.last != key { pending.removeAll() }
+        if key == .mute && active == .mute { return false }
+        if pending.count < 3 { pending.append(key) }
+        expiry = now + .milliseconds(750)
+        return false
+    }
+
+    mutating func finished(success: Bool, now: ContinuousClock.Instant = .now) {
+        // A missing ACK can still mean the TV acted. Drop same-direction
+        // repeats on failure but keep a more recent reversal or mute.
+        if now >= expiry || (!success && pending.first == active) { pending.removeAll() }
+        active = pending.isEmpty ? nil : pending.removeFirst()
     }
 }

@@ -377,7 +377,7 @@ final class BrightnessKeyService: @unchecked Sendable {
         let targets = MainActor.assumeIsolated {
             VolumeService.shared.volumeKeyTargets(in: DisplayManagerAccessor.shared.displays)
         }
-        guard let primary = targets.first else { return Unmanaged.passUnretained(event) }
+        guard !targets.isEmpty else { return Unmanaged.passUnretained(event) }
 
         // Option+Shift moves a quarter of a stop, the same finer grid the brightness
         // keys use. Read off the event here, where the flags still are.
@@ -393,12 +393,14 @@ final class BrightnessKeyService: @unchecked Sendable {
                     service.stepVolume(for: target, up: keyCode == Self.nxKeytypeSoundUp, fine: fine)
                 }
             }
+            // CEC devices show their own feedback. Never synthesize a level.
+            guard let primary = targets.first(where: \.hasVolumeSlider) else { return }
             if let screen = NSScreen.screens.first(where: {
                 ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == primary.displayID
             }) {
                 BrightnessHUDService.shared.show(
                     level: primary.volume,
-                    image: primary.volume <= 0 || (primary.usesCECVolume && primary.cecMuted) ? .mute : .volume,
+                    image: primary.volume <= 0 ? .mute : .volume,
                     on: screen
                 )
             }
