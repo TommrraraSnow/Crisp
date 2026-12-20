@@ -1,16 +1,18 @@
 import Foundation
+import os
 
 /// Executes the plan for one connection. A replacement session on the same
 /// controller must wait for the previous session's last key release.
 @MainActor
 final class CECVolumeSession {
+    private static let log = Logger(subsystem: "com.crisp.app", category: "volume")
     private static var queues: [String: DispatchSerialQueue] = [:]
     private let link: Link
     private let update: (CECVolumePlan.Outcome) -> Void
     private var plan = CECVolumePlan()
     private var task: Task<Void, Never>?
 
-    var step: Int { plan.step }
+    var onKeyPreview: ((Double) -> Void)?
     var confirmed: CECVolume.Status? { plan.confirmed }
 
     init(controller: String, update: @escaping (CECVolumePlan.Outcome) -> Void) {
@@ -37,6 +39,10 @@ final class CECVolumeSession {
         task?.cancel()
         let ticket = plan.revision, work = plan.work, extended = plan.afterBurst
         guard work != .idle else { return }
+        if case .press = work, let level = plan.keyPreview {
+            onKeyPreview?(level)
+            Self.log.info("CEC key dispatched, preview \(level, privacy: .public)")
+        }
         task = Task { [weak self, link] in
             let reply: CECVolumePlan.Reply
             switch work {
@@ -48,6 +54,11 @@ final class CECVolumeSession {
                 reply = .pressed((try? await link.press(key)) != nil)
             }
             guard let self, !Task.isCancelled else { return }
+            if case .status(let status?) = reply {
+                Self.log.info("CEC audio report \(status.level, privacy: .public)")
+            } else if case .pressed(false) = reply {
+                Self.log.notice("CEC volume transmission failed")
+            }
             if let outcome = self.plan.complete(ticket, reply) {
                 self.update(outcome)
             } else {

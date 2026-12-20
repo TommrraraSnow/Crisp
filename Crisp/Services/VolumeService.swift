@@ -134,6 +134,12 @@ final class VolumeService: ObservableObject {
             guard let self, let display, display.displayUUID == uuid else { return }
             self.apply(outcome, to: display)
         }
+        session.onKeyPreview = { [weak display] level in
+            guard let display, display.displayUUID == uuid else { return }
+            display.cecTarget = nil
+            display.cecMuted = false
+            display.volume = level
+        }
         cec[id] = session
         session.submit(.read)
         #endif
@@ -252,12 +258,7 @@ final class VolumeService: ObservableObject {
         if display.usesCECVolume {
             guard let session = cec[display.displayID] else { return }
             let key: CECVolume.Key = up ? .up : .down
-            let shown = display.sliderVolume
-            guard session.submit(.key(key), shown: Int(shown.rounded())) else { return }
-            display.cecTarget = nil
-            display.cecMuted = false
-            let step = Double(session.step)
-            display.volume = min(100, max(0, shown + (up ? step : -step)))
+            session.submit(.key(key), shown: Int(display.sliderVolume.rounded()))
         } else {
             setVolume(BrightnessKeySteps.next(from: display.volume, up: up, fine: fine), for: display)
         }

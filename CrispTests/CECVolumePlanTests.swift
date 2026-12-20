@@ -125,6 +125,54 @@ final class CECVolumePlanTests: XCTestCase {
         }
     }
 
+    func testTwelveTapsAndALateLevelDoNotSnapBack() {
+        var plan = connected(0)
+        var previous = 0.0
+        for _ in 0..<12 {
+            plan.submit(.key(.up))
+            let next = plan.keyPreview ?? 0
+            XCTAssertTrue(next > previous)
+            previous = next
+            plan.complete(plan.revision, .pressed(true))
+        }
+        XCTAssertEqual(plan.keyPreview, 33)
+        let actual = CECVolume.Status(level: 34, muted: false)
+        XCTAssertEqual(plan.complete(plan.revision, .status(actual)), .confirmed(actual))
+        XCTAssertNil(plan.keyPreview)
+
+        // Use the measured fractional step for the next run.
+        for _ in 0..<7 {
+            plan.submit(.key(.up))
+            plan.complete(plan.revision, .pressed(true))
+        }
+        XCTAssertEqual(plan.keyPreview, 51)
+    }
+
+    func testTransientBackwardsReportNeedsOneMoreRead() {
+        var plan = connected(50)
+        for _ in 0..<4 {
+            plan.submit(.key(.down))
+            plan.complete(plan.revision, .pressed(true))
+        }
+        XCTAssertEqual(plan.keyPreview, 41)
+        XCTAssertNil(plan.complete(plan.revision, .status(.init(level: 45, muted: false))))
+        XCTAssertEqual(plan.work, .read(after: 650))
+        // Even a real correction must eventually be shown.
+        let actual = CECVolume.Status(level: 42, muted: false)
+        XCTAssertEqual(plan.complete(plan.revision, .status(actual)), .confirmed(actual))
+        XCTAssertEqual(plan.work, .idle)
+    }
+
+    func testUnsentRepeatsDoNotMovePreview() {
+        var plan = connected()
+        let now = ContinuousClock.now
+        for _ in 0..<12 { plan.submit(.key(.up), now: now) }
+        XCTAssertEqual(plan.keyPreview, 43)
+        plan.complete(plan.revision, .pressed(true), now: now + .seconds(1))
+        XCTAssertEqual(plan.keyPreview, 43)
+        XCTAssertEqual(plan.work, .read(after: 620))
+    }
+
     func testRapidWheelIsBoundedAndStopsAtDisconnect() {
         var plan = connected()
         for _ in 0..<20 { plan.submit(.key(.up)) }

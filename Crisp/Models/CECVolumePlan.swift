@@ -14,7 +14,12 @@ struct CECVolumePlan {
     private(set) var work: Work = .idle
     private(set) var revision = 0
     private(set) var confirmed: Status?
-    private(set) var step = 3
+    private var step = 3
+    private var keyStep: Double?
+    private var runKey: Key?
+    private var runLength = 0
+    private var runStart = 0.0
+    private(set) var keyPreview: Double?
     private var target: Int?
     private var connected = true
     private var deadline = ContinuousClock.now
@@ -28,7 +33,33 @@ struct CECVolumePlan {
     private mutating func schedule(_ next: Work) {
         revision &+= 1
         work = next
-        if case .press = next { sent += 1 }
+        if case .press(let key) = next {
+            sent += 1
+            if target == nil { preview(key) }
+        }
+    }
+
+    // Queued repeats can expire or be cancelled. Count a key only when
+    // dispatched. Show a single tap immediately, then leave the last step
+    // of a run to the TV, which can lag by one press or round its level.
+    private mutating func preview(_ key: Key) {
+        guard key != .mute, let confirmed else { endRun(); return }
+        if key != runKey {
+            runStart = keyPreview ?? Double(confirmed.level)
+            runKey = key
+            runLength = 0
+        }
+        runLength += 1
+        // Ease into that reserve over two repeats so the second tap moves too.
+        let reserve = min(1, Double(runLength - 1) / 2)
+        let distance = (Double(runLength) - reserve) * (keyStep ?? Double(step))
+        keyPreview = min(100, max(0, runStart + (key == .up ? distance : -distance)))
+    }
+
+    private mutating func endRun() {
+        runKey = nil
+        runLength = 0
+        keyPreview = nil
     }
 
     mutating func invalidate() {
@@ -44,10 +75,12 @@ struct CECVolumePlan {
             guard work == .idle else { return false }
             schedule(.read(after: 0))
         case .beginDrag:
+            endRun()
             resetIntent()
             schedule(.idle)
         case .target(let value):
             guard target != value else { return false }
+            endRun()
             resetIntent()
             target = value
             deadline = now + .seconds(15)
@@ -68,6 +101,7 @@ struct CECVolumePlan {
             }
             // The newest direction or mute always gets one press immediately.
             // Only repeats can expire while another press is being released.
+            if let shown, runKey != key { keyPreview = Double(shown) }
             resetIntent()
             schedule(.press(key))
         }
@@ -89,6 +123,7 @@ struct CECVolumePlan {
         case (.press(let key), .pressed(let success)):
             if !success {
                 // A missing ACK doesn't prove a key was missed. Never replay it.
+                endRun()
                 resetIntent()
             } else if repeats > 0 && now < deadline {
                 repeats -= 1
@@ -128,6 +163,7 @@ struct CECVolumePlan {
             schedule(.read(after: 2_000))
         default:
             resetIntent()
+            endRun()
             sent = 0
             schedule(.idle)
             return .unconfirmed
@@ -136,11 +172,23 @@ struct CECVolumePlan {
     }
 
     private mutating func measured(_ status: Status, now: ContinuousClock.Instant) -> Outcome? {
-        if recheck {
+        // A delayed receiver can still be reporting an intermediate level.
+        // Check a backwards correction once, without repeating any keys.
+        let backwards = keyPreview.map { runKey == .up ? Double(status.level) < $0 : Double(status.level) > $0 } ?? false
+        if recheck || (runLength > 1 && backwards) {
             recheck = false
+            endRun()
             schedule(.read(after: 650))
             return nil
         }
+        // Learn from complete, one-direction batches away from the limits.
+        // Keep fractional percentages so rounding doesn't compound per click.
+        if sent == runLength, sent >= 2, let old = confirmed, !old.muted, !status.muted,
+           (1..<100).contains(status.level), (status.level > old.level) == (runKey == .up) {
+            let observed = Double(abs(status.level - old.level)) / Double(sent)
+            if (1...10).contains(observed) { keyStep = observed }
+        }
+        endRun()
         if measuring, let old = confirmed?.level, let target {
             let change = status.level - old
             if change != 0 {
