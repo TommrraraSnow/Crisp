@@ -1031,6 +1031,8 @@ extension DDCService {
         clearCache(for: display.displayID)
         BrightnessService.shared.ddcOffChanged(off, for: display)
         if off {
+            VolumeService.shared.invalidate(for: display.displayID)
+            display.usesCECVolume = false
             display.volumeSupported = false
         } else {
             VolumeService.shared.refreshVolume(for: display)

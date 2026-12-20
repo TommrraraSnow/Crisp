@@ -23,9 +23,12 @@ class DisplayInfo: ObservableObject, Identifiable {
     /// 100 normally; above 100 while Extra Brightness (EDR upscaling) is enabled, where
     /// 100...maxBrightness maps to the EDR overlay boost instead of hardware.
     @Published var maxBrightness: Double = 100.0
-    /// DDC speaker volume 0–100. Meaningful only while volumeSupported.
+    /// DDC or CEC speaker volume 0–100. Meaningful only while volumeSupported.
     @Published var volume: Double = 0
-    /// True once a DDC read of VCP 0x62 succeeded. Gates the volume slider and key routing.
+    /// Never persisted. CEC needs a fresh TV reply on each connection.
+    var usesCECVolume = false
+    var cecMuted = false
+    /// Gates the volume slider and key routing.
     @Published var volumeSupported: Bool = false
     /// The Hardware Control switch turned off: Crisp sends this display no DDC (#346).
     @Published var ddcOff: Bool = false

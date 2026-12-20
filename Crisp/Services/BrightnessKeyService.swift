@@ -25,7 +25,7 @@ private func brightnessKeyEventCallback(
 /// display's brightness is adjusted via BrightnessService. When the cursor is on the
 /// built-in display the event is passed through so macOS adjusts it normally.
 /// Also intercepts the volume/mute keys when the default audio output is a monitor with
-/// DDC speaker volume, routing them to VolumeService (see routeVolumePress).
+/// external speaker volume, routing them to VolumeService (see routeVolumePress).
 @MainActor
 final class BrightnessKeyService: @unchecked Sendable {
     static let shared = BrightnessKeyService()
@@ -368,12 +368,12 @@ final class BrightnessKeyService: @unchecked Sendable {
         return nil
     }
 
-    /// Routes a volume/mute key-down to DDC speaker volume, only when the
+    /// Routes a volume/mute key-down to external speaker volume, only when the
     /// default audio output is that monitor (issue #23): HDMI/DP audio has no
     /// macOS volume control otherwise, and any other route passes through.
     nonisolated private func routeVolumePress(keyCode: Int, event: CGEvent) -> Unmanaged<CGEvent>? {
         // Resolved synchronously on the main thread (this tap runs on the main run
-        // loop): consume only when a live DDC-volume display owns the audio output.
+        // loop): consume only when a live volume-capable display owns the audio output.
         let targets = MainActor.assumeIsolated {
             VolumeService.shared.volumeKeyTargets(in: DisplayManagerAccessor.shared.displays)
         }
@@ -389,10 +389,8 @@ final class BrightnessKeyService: @unchecked Sendable {
                 switch keyCode {
                 case Self.nxKeytypeMute:
                     service.toggleMute(for: target)
-                case Self.nxKeytypeSoundUp:
-                    service.setVolume(BrightnessKeySteps.next(from: target.volume, up: true, fine: fine), for: target)
                 default:
-                    service.setVolume(BrightnessKeySteps.next(from: target.volume, up: false, fine: fine), for: target)
+                    service.stepVolume(for: target, up: keyCode == Self.nxKeytypeSoundUp, fine: fine)
                 }
             }
             if let screen = NSScreen.screens.first(where: {
@@ -400,7 +398,7 @@ final class BrightnessKeyService: @unchecked Sendable {
             }) {
                 BrightnessHUDService.shared.show(
                     level: primary.volume,
-                    image: primary.volume <= 0 ? .mute : .volume,
+                    image: primary.volume <= 0 || (primary.usesCECVolume && primary.cecMuted) ? .mute : .volume,
                     on: screen
                 )
             }

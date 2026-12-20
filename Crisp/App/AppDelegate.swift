@@ -141,7 +141,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 queue: .main
             ) { _ in
                 // Delivered on `queue: .main`, so the main actor is current.
-                MainActor.assumeIsolated { ResolutionService.shared.snapshotModesForSleep() }
+                MainActor.assumeIsolated { AppDelegate.prepareForSleep() }
             })
         }
 
@@ -298,6 +298,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // Three passes with increasing delays; services reapply state as needed.
                 for delay: UInt64 in [0, 4_000_000_000, 8_000_000_000] {
                     try? await Task.sleep(nanoseconds: delay)
+                    VolumeService.shared.screensDidWake(dm.displays)
                     for display in dm.displays {
                         // Apply software brightness factor first so GammaService
                         // can read the up-to-date factor when it re-applies its formula.
@@ -928,10 +929,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NotificationCenter.default.post(name: .crispPanelDidOpen, object: nil)
         BrightnessKeyService.shared.startIfTrusted()
 
-        // Re-probes DDC volume for externals that haven't answered yet: the
-        // connect-time probe can land in the post-link-training garbage window,
-        // and nothing else retries. A success is remembered so this stops firing.
-        for display in visibleDisplays() where !display.isBuiltin && !display.volumeSupported {
+        // Re-probes externals that haven't answered yet
+        // and adopts changes made on the TV remote while the panel was closed.
+        for display in visibleDisplays() where !display.isBuiltin && (!display.volumeSupported || display.usesCECVolume) {
             VolumeService.shared.refreshVolume(for: display)
         }
 
@@ -1015,6 +1015,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         PressTap.stop()
         p.handBackKey()
+    }
+}
+
+private extension AppDelegate {
+    static func prepareForSleep() {
+        VolumeService.shared.screensWillSleep()
+        ResolutionService.shared.snapshotModesForSleep()
     }
 }
 
