@@ -73,9 +73,9 @@ struct OSDSegmentedBannerView: View {
                                           model.bounce += 1
                                       }
                                       model.level = level
-                                      model.slide?(level)
+                                      model.slide?(level, .changed)
                                   }),
-                   in: 0...1)
+                   in: 0...1, onEditingChanged: model.editingChanged)
                 .controlSize(.small)
                 .tint(.white)
                 .environment(\.controlActiveState, .key)

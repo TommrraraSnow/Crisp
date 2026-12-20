@@ -13,11 +13,7 @@ struct VolumeSliderView: View {
 
             Slider(value: $localVolume, in: 0...100) { editing in
                 isDragging = editing
-                if editing {
-                    VolumeService.shared.beginVolumeDrag(for: display)
-                } else {
-                    VolumeService.shared.setVolume(localVolume, for: display)
-                }
+                VolumeService.shared.drag(localVolume, phase: editing ? .began : .ended, for: display)
             }
             // Same size as the brightness slider above it (docs/ui-notes.md).
             .controlSize(SystemLook.isMacOS27OrLater ? .regular : .small)
@@ -25,10 +21,8 @@ struct VolumeSliderView: View {
             .accessibilityLabel("Speaker volume")
             .accessibilityValue("\(Int(localVolume))%")
             .onChange(of: localVolume) { _, newValue in
-                // A CEC slider controls relative keys. Passing intermediate
-                // positions during a reverse drag can keep turning the TV up.
-                guard isDragging, !display.usesCECVolume else { return }
-                VolumeService.shared.setVolume(newValue, for: display)
+                guard isDragging else { return }
+                VolumeService.shared.drag(newValue, phase: .changed, for: display)
             }
 
             BrightnessStepButton(systemName: "speaker.wave.3.fill") { step(volumeStep) }
@@ -103,18 +97,14 @@ struct CombinedVolumeSliderView: View {
 
             Slider(value: $localVolume, in: 0...100) { editing in
                 isDragging = editing
-                if editing {
-                    for display in speakers { VolumeService.shared.beginVolumeDrag(for: display) }
-                } else {
-                    setAll(localVolume)
-                }
+                setAll(localVolume, phase: editing ? .began : .ended)
             }
             .controlSize(SystemLook.isMacOS27OrLater ? .regular : .small)
             .accessibilityLabel("Combined speaker volume")
             .accessibilityValue("\(Int(localVolume))%")
             .onChange(of: localVolume) { _, newValue in
                 guard isDragging else { return }
-                setAll(newValue)
+                setAll(newValue, phase: .changed)
             }
 
             BrightnessStepButton(systemName: "speaker.wave.3.fill") { step(volumeStep) }
@@ -140,9 +130,9 @@ struct CombinedVolumeSliderView: View {
         setAll(localVolume)
     }
 
-    private func setAll(_ volume: Double) {
-        for display in speakers where !isDragging || !display.usesCECVolume {
-            VolumeService.shared.setVolume(volume, for: display)
+    private func setAll(_ volume: Double, phase: VolumeService.DragPhase = .ended) {
+        for display in speakers {
+            VolumeService.shared.drag(volume, phase: phase, for: display)
         }
     }
 }

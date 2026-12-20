@@ -19,7 +19,10 @@ final class OSDBannerModel: ObservableObject {
     @Published var bounce = 0
     /// Takes a level the pointer set on the track, 0...1 of the same scale the
     /// banner shows. Set by OSDBannerService for the display in question.
-    var slide: ((Double) -> Void)?
+    var slide: ((Double, VolumeService.DragPhase) -> Void)?
+    func editingChanged(_ editing: Bool) {
+        slide?(level, editing ? .began : .ended)
+    }
     /// Takes the close badge's click.
     var dismiss: (() -> Void)?
 }
@@ -94,9 +97,9 @@ struct OSDBannerView: View {
                 Slider(value: Binding(get: { model.level },
                                       set: { level in
                                           model.level = level
-                                          model.slide?(level)
+                                          model.slide?(level, .changed)
                                       }),
-                       in: 0...1)
+                       in: 0...1, onEditingChanged: model.editingChanged)
                     .controlSize(.small)
                     .tint(.white)
                     // Draws the live slider on macOS 27, where the panel is

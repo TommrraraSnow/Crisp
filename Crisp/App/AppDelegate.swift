@@ -156,6 +156,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     if name == NSWorkspace.didWakeNotification { self?.fullWakePending = true }
+                    VolumeService.shared.screensDidWake()
                     self?.onWake?()
                 }
             })
@@ -298,7 +299,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // Three passes with increasing delays; services reapply state as needed.
                 for delay: UInt64 in [0, 4_000_000_000, 8_000_000_000] {
                     try? await Task.sleep(nanoseconds: delay)
-                    VolumeService.shared.screensDidWake(dm.displays)
+                    VolumeService.shared.retryAfterWake(dm.displays)
                     for display in dm.displays {
                         // Apply software brightness factor first so GammaService
                         // can read the up-to-date factor when it re-applies its formula.
@@ -374,13 +375,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             // The banner's own track, dragged with the pointer, goes to the
             // same services the keys use.
-            OSDBannerService.shared.onSlide = { [weak self] displayID, image, fraction in
+            OSDBannerService.shared.onSlide = { [weak self] displayID, image, fraction, phase in
                 guard let display = self?.displayManager.displays.first(where: { $0.displayID == displayID })
                 else { return }
                 switch image {
                 case .volume, .mute:
-                    VolumeService.shared.setVolume(fraction * 100, for: display)
+                    VolumeService.shared.drag(fraction * 100, phase: phase, for: display)
                 case .brightness, .eject:
+                    guard phase == .changed else { return }
                     let target = fraction * display.maxBrightness
                     display.brightness = target
                     Task { await BrightnessService.shared.setBrightness(target, for: display) }
@@ -929,11 +931,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NotificationCenter.default.post(name: .crispPanelDidOpen, object: nil)
         BrightnessKeyService.shared.startIfTrusted()
 
-        // Re-probes externals that haven't answered yet
-        // and adopts changes made on the TV remote while the panel was closed.
-        for display in visibleDisplays() where !display.isBuiltin && (!display.volumeSupported || display.usesCECVolume) {
-            VolumeService.shared.refreshVolume(for: display)
-        }
+        VolumeService.shared.panelOpened(visibleDisplays())
 
         PanelOpenGuard.openedAt = Date()
 

@@ -122,7 +122,7 @@ final class OSDBannerService {
     /// Takes a level the pointer set on a banner's track: the display, what it
     /// was showing, and 0...1 of the scale that banner shows. AppDelegate
     /// wires this to the same services the keys use.
-    var onSlide: ((CGDirectDisplayID, OSDImage, Double) -> Void)?
+    var onSlide: ((CGDirectDisplayID, OSDImage, Double, VolumeService.DragPhase) -> Void)?
 
     private var unlightWork: DispatchWorkItem?
 
@@ -154,7 +154,7 @@ final class OSDBannerService {
         }
         // Re-wired on every show: the display is the panel's own, but what it
         // is showing is not (brightness one press, volume the next).
-        panel.model.slide = { [weak self] fraction in self?.onSlide?(displayID, image, fraction) }
+        panel.model.slide = { [weak self] fraction, phase in self?.onSlide?(displayID, image, fraction, phase) }
         panel.model.dismiss = { [weak panel] in panel?.dismiss() }
         // The frame is recomputed every time: a resolution change moves the
         // screen edge, and the menu bar item moves on its own.
