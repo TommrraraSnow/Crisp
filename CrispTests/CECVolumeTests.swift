@@ -104,11 +104,13 @@ final class CECVolumeTests: XCTestCase {
         XCTAssertFalse(CECVolumeSession.canContinue(from: 37, to: 36, target: 80))
     }
 
-    func testOnlyConfirmedTVsGetTwoReadRetries() {
-        XCTAssertFalse(CECVolumeSession.retryRead(confirmed: false, misses: 1))
-        XCTAssertTrue(CECVolumeSession.retryRead(confirmed: true, misses: 1))
-        XCTAssertTrue(CECVolumeSession.retryRead(confirmed: true, misses: 2))
-        XCTAssertFalse(CECVolumeSession.retryRead(confirmed: true, misses: 3))
+    func testStatusTimeoutCannotRemoveAnEstablishedControl() {
+        let last = CECVolume.Status(level: 37, muted: false)
+        XCTAssertEqual(CECVolumeSession.onReadFailure(confirmed: nil, misses: 1), .unsupported)
+        XCTAssertEqual(CECVolumeSession.onReadFailure(confirmed: last, misses: 1), .retry(350))
+        XCTAssertEqual(CECVolumeSession.onReadFailure(confirmed: last, misses: 3), .retry(2_000))
+        XCTAssertEqual(CECVolumeSession.onReadFailure(confirmed: last, misses: 4), .keepLevel(last))
+        XCTAssertEqual(CECVolumeSession.onReadFailure(confirmed: last, misses: 100), .keepLevel(last))
     }
 
     func testWheelBacklogIsBoundedAndReversesImmediately() {

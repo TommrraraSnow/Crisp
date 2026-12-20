@@ -22,6 +22,7 @@ final class CECVolumeSession {
     private var invalidated = false
     private var confirmed: Status?
     private var missedReads = 0
+    private var verifyingBurst = false
     private var pendingKeys: [Key] = []
     private var target: Int?
     private var deadline = ContinuousClock.now
@@ -149,8 +150,23 @@ final class CECVolumeSession {
         }
     }
 
-    nonisolated static func retryRead(confirmed: Bool, misses: Int) -> Bool {
-        confirmed && misses < 3
+    // A missing reply is not a topology change. Only an initial probe may
+    // reject the backend. Sleep, disconnect and explicit disabling invalidate
+    // the session and require a new positive probe.
+    enum ReadFailure: Equatable {
+        case unsupported
+        case retry(Int)
+        case keepLevel(Status)
+    }
+
+    nonisolated static func onReadFailure(confirmed: Status?, misses: Int) -> ReadFailure {
+        guard let confirmed else { return .unsupported }
+        switch misses {
+        case 1: return .retry(350)
+        case 2: return .retry(1_000)
+        case 3: return .retry(2_000)
+        default: return .keepLevel(confirmed)
+        }
     }
 
     private func received(_ result: Status?) {
@@ -158,16 +174,40 @@ final class CECVolumeSession {
         busy = false
         guard let result else {
             missedReads += 1
-            if Self.retryRead(confirmed: confirmed != nil, misses: missedReads) {
-                Self.log.notice("CEC audio status missed, retrying read only")
-                scheduleRead(after: 250 * missedReads)
-            } else {
-                // Initial detection always needs a real reply. Only previously
-                // confirmed displays get a grace period on a dropped response.
+            switch Self.onReadFailure(confirmed: confirmed, misses: missedReads) {
+            case .unsupported:
                 update(nil)
+            case .retry(let delay):
+                Self.log.notice("CEC audio status missed, retrying read only")
+                if !pendingKeys.isEmpty && .now < deadline {
+                    advance()
+                } else {
+                    scheduleRead(after: delay)
+                }
+            case .keepLevel(let last):
+                // No automatic presses based on stale state. The next slider
+                // edit starts with a fresh read, and remote keys remain usable.
+                target = nil
+                pendingKeys.removeAll()
+                direction = nil
+                retargeted = false
+                sent = 0
+                missedReads = 0
+                verifyingBurst = false
+                Self.log.notice("CEC audio status still unavailable, keeping the confirmed volume control")
+                update(last)
             }
             return
         }
+        // Receivers can buffer several replies during fast wheel movement.
+        // After congestion, recheck once after the burst before sending more.
+        if missedReads > 0 && sent > 0 && pendingKeys.isEmpty && !verifyingBurst {
+            verifyingBurst = true
+            missedReads = 0
+            scheduleRead(after: 650)
+            return
+        }
+        verifyingBurst = false
         missedReads = 0
         if sent > 0, let old = confirmed?.level, let direction, direction != .mute {
             let change = result.level - old
