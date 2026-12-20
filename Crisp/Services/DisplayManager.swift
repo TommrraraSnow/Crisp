@@ -153,6 +153,8 @@ class DisplayManager: ObservableObject {
         guard !changed.isEmpty else { return }
         BrightnessService.shared.invalidateDDCTopology(for: changed)
         for display in displays where changed.contains(display.displayID) && newIDSet.contains(display.displayID) {
+            DDCService.shared.clearCache(for: display.displayID)
+            display.ddcOff = DDCService.isOff(display.displayID)
             VolumeService.shared.invalidate(for: display.displayID)
             display.usesCECVolume = false
             display.volumeSupported = false

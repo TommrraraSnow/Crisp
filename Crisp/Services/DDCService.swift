@@ -55,14 +55,7 @@ final class DDCService: ObservableObject, @unchecked Sendable {
 
     // MARK: - VCP Read Cache (5-second TTL)
 
-    private struct VCPCacheEntry {
-        let current: UInt16
-        let max: UInt16
-        let timestamp: Date
-        var isExpired: Bool { Date().timeIntervalSince(timestamp) > 5.0 }
-    }
-
-    private var vcpCache: [CGDirectDisplayID: [UInt8: VCPCacheEntry]] = [:]
+    private var vcpCache = DDCReadCache()
     private let cacheLock = NSLock()
 
     // MARK: - IOAVService Cache (ARM64 only)
@@ -726,9 +719,7 @@ final class DDCService: ObservableObject, @unchecked Sendable {
     // MARK: - Cache Cleanup
 
     func clearCache(for displayID: CGDirectDisplayID) {
-        cacheLock.lock()
-        vcpCache.removeValue(forKey: displayID)
-        cacheLock.unlock()
+        cacheLock.withLock { vcpCache.invalidate(displayID) }
         readStateLock.withLock {
             readFailStreak.removeValue(forKey: displayID)
             readQuarantineUntil.removeValue(forKey: displayID)
@@ -781,7 +772,7 @@ final class DDCService: ObservableObject, @unchecked Sendable {
     /// The monitor's current input from a validated read, or nil. Never from the cache:
     /// the input changes outside Crisp (the monitor's OSD, the other computer).
     func readInput(displayID: CGDirectDisplayID) async -> UInt16? {
-        cacheLock.withLock { vcpCache[displayID]?[DDCInputSource.vcp] = nil }
+        cacheLock.withLock { vcpCache.clear(displayID, code: DDCInputSource.vcp) }
         return await withCheckedContinuation { continuation in
             readAsync(displayID: displayID, command: DDCInputSource.vcp) { result in
                 continuation.resume(returning: result.map { DDCInputSource.current(fromReply: $0.current) })
@@ -864,53 +855,25 @@ final class DDCService: ObservableObject, @unchecked Sendable {
     func readBatchVCPCodes(displayID: CGDirectDisplayID) async -> [UInt8: UInt16?] {
         let codes: [UInt8] = [0x10, 0x12, 0x14, 0x16, 0x18, 0x1A, 0x60, 0x62, 0x87, 0xD6, 0xDC]
 
-        // Check if we have a full fresh cache for all codes
-        let cachedResult: [UInt8: UInt16?]? = cacheLock.withLock {
-            guard let existingCache = vcpCache[displayID] else { return nil }
-            let allCached = codes.allSatisfy { existingCache[$0].map { !$0.isExpired } ?? false }
-            guard allCached else { return nil }
-            return Dictionary(uniqueKeysWithValues: codes.map { code -> (UInt8, UInt16?) in
-                guard let entry = existingCache[code] else { return (code, nil) }
-                return (code, entry.current)
-            })
+        let (cached, token) = cacheLock.withLock {
+            (vcpCache.snapshot(displayID, codes: codes), vcpCache.token(displayID))
         }
-        if let cachedResult {
-            return cachedResult
-        }
+        if cached.count == codes.count { return cached }
 
         return await withCheckedContinuation { continuation in
             operationQueues.queue(for: displayID).async {
-                var result: [UInt8: UInt16?] = [:]
-                var cachedCodes = Set<UInt8>()
-
-                // Seed result with any still-valid cached values
-                self.cacheLock.lock()
-                if let cache = self.vcpCache[displayID] {
-                    for code in codes {
-                        if let entry = cache[code], !entry.isExpired {
-                            result[code] = entry.current
-                            cachedCodes.insert(code)
-                        }
-                    }
-                }
-                self.cacheLock.unlock()
-
-                for code in codes {
-                    if cachedCodes.contains(code) { continue }
-                    if let r = self.readSynchronous(displayID: displayID, command: code) {
-                        result[code] = r.current
-                        self.cacheLock.lock()
-                        if self.vcpCache[displayID] == nil { self.vcpCache[displayID] = [:] }
-                        self.vcpCache[displayID]![code] = VCPCacheEntry(
-                            current: r.current, max: r.max, timestamp: Date()
-                        )
-                        self.cacheLock.unlock()
-                        // No extra delay here, arm64Read already waits for the reply
+                var result = self.cacheLock.withLock { self.vcpCache.snapshot(displayID, codes: codes) }
+                for code in codes where result[code] == nil {
+                    guard self.cacheLock.withLock({ self.vcpCache.token(displayID) == token }) else { break }
+                    if let value = self.readSynchronous(displayID: displayID, command: code),
+                       self.cacheLock.withLock({ self.vcpCache.store(value, for: displayID, code: code, token: token) }) {
+                        result[code] = value.current
                     } else {
-                        result[code] = nil
+                        result[code] = .some(nil)
                     }
                 }
-                continuation.resume(returning: result)
+                let current = self.cacheLock.withLock { self.vcpCache.token(displayID) == token }
+                continuation.resume(returning: current ? result : [:])
             }
         }
     }
@@ -929,18 +892,21 @@ extension DDCService {
         completion: (@Sendable (Bool) -> Void)? = nil
     ) {
         if Self.isOff(displayID) { completion?(false); return }
+        let token = cacheLock.withLock { vcpCache.token(displayID) }
         operationQueues.queue(for: displayID).async {
             if self.readStateLock.withLock({ self.deafWrites.contains(displayID) }) {
                 completion?(false)
                 return
             }
             for attempt in 0..<3 {
+                guard self.cacheLock.withLock({ self.vcpCache.token(displayID) == token }) else {
+                    completion?(false)
+                    return
+                }
                 let start = DispatchTime.now()
                 if self.writeSynchronous(displayID: displayID, command: command, value: value) {
                     // Invalidate cached value so next read reflects the new setting.
-                    self.cacheLock.lock()
-                    self.vcpCache[displayID]?[command] = nil
-                    self.cacheLock.unlock()
+                    self.cacheLock.withLock { self.vcpCache.clear(displayID, code: command) }
                     Self.log.debug("write \(Self.hex(command), privacy: .public)=\(value, privacy: .public) display \(displayID, privacy: .public): ok (attempt \(attempt + 1, privacy: .public))")
                     completion?(true)
                     return
@@ -975,25 +941,20 @@ extension DDCService {
         completion: @escaping @Sendable ((current: UInt16, max: UInt16)?) -> Void
     ) {
         if Self.isOff(displayID) { completion(nil); return }
-        // Fast path: return cached value if still fresh
-        cacheLock.lock()
-        if let entry = vcpCache[displayID]?[command], !entry.isExpired {
-            cacheLock.unlock()
-            completion((current: entry.current, max: entry.max))
-            return
-        }
-        cacheLock.unlock()
+        let (cached, token) = cacheLock.withLock { (vcpCache.read(displayID, command), vcpCache.token(displayID)) }
+        if let cached { completion(cached); return }
 
         operationQueues.queue(for: displayID).async {
             for attempt in 0..<3 {
-                if let r = self.readSynchronous(displayID: displayID, command: command) {
-                    self.cacheLock.lock()
-                    if self.vcpCache[displayID] == nil { self.vcpCache[displayID] = [:] }
-                    self.vcpCache[displayID]![command] = VCPCacheEntry(
-                        current: r.current, max: r.max, timestamp: Date()
-                    )
-                    self.cacheLock.unlock()
-                    completion(r)
+                guard self.cacheLock.withLock({ self.vcpCache.token(displayID) == token }) else {
+                    completion(nil)
+                    return
+                }
+                if let value = self.readSynchronous(displayID: displayID, command: command) {
+                    let current = self.cacheLock.withLock {
+                        self.vcpCache.store(value, for: displayID, code: command, token: token)
+                    }
+                    completion(current ? value : nil)
                     return
                 }
                 if attempt < 2 { Thread.sleep(forTimeInterval: 0.05) }
