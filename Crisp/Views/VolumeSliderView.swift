@@ -46,7 +46,11 @@ struct VolumeSliderView: View {
     private var volumeStep: Double { 100.0 / 16.0 }
 
     private func step(_ delta: Double) {
-        VolumeService.shared.setVolume(display.volume + delta, for: display)
+        if display.usesCECVolume {
+            VolumeService.shared.stepVolume(for: display, up: delta > 0, fine: false)
+        } else {
+            VolumeService.shared.setVolume(display.volume + delta, for: display)
+        }
     }
 }
 

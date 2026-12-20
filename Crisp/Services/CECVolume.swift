@@ -81,8 +81,9 @@ struct CECVolume {
             try? send([0x45])
             throw error
         }
-        Thread.sleep(forTimeInterval: 0.12)
+        Thread.sleep(forTimeInterval: 0.035)
         do { try send([0x45]) } catch { try send([0x45]) }
+        Thread.sleep(forTimeInterval: 0.04)
     }
 
     func status() throws -> Status {

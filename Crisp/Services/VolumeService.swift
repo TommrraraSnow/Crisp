@@ -210,7 +210,8 @@ final class VolumeService: ObservableObject {
         if display.usesCECVolume {
             // One remote press per key, even if the TV steps by several percent.
             display.cecMuted = false
-            display.volume = min(100, max(0, display.volume + (up ? 1 : -1)))
+            let step = Double(cec[display.displayID]?.step ?? 1)
+            display.volume = min(100, max(0, display.volume + (up ? step : -step)))
             cec[display.displayID]?.submit(.key(up ? .up : .down))
         } else {
             setVolume(BrightnessKeySteps.next(from: display.volume, up: up, fine: fine), for: display)

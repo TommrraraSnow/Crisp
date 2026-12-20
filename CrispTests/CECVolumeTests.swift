@@ -103,4 +103,30 @@ final class CECVolumeTests: XCTestCase {
         XCTAssertFalse(CECVolumeSession.canContinue(from: 37, to: 37, target: 80))
         XCTAssertFalse(CECVolumeSession.canContinue(from: 37, to: 36, target: 80))
     }
+
+    func testOnlyConfirmedTVsGetTwoReadRetries() {
+        XCTAssertFalse(CECVolumeSession.retryRead(confirmed: false, misses: 1))
+        XCTAssertTrue(CECVolumeSession.retryRead(confirmed: true, misses: 1))
+        XCTAssertTrue(CECVolumeSession.retryRead(confirmed: true, misses: 2))
+        XCTAssertFalse(CECVolumeSession.retryRead(confirmed: true, misses: 3))
+    }
+
+    func testWheelBacklogIsBoundedAndReversesImmediately() {
+        var keys: [CECVolume.Key] = []
+        for _ in 0..<20 { CECVolumeSession.enqueue(.up, in: &keys) }
+        XCTAssertEqual(keys, [.up, .up, .up])
+        CECVolumeSession.enqueue(.down, in: &keys)
+        XCTAssertEqual(keys, [.down])
+        CECVolumeSession.enqueue(.mute, in: &keys)
+        CECVolumeSession.enqueue(.mute, in: &keys)
+        XCTAssertEqual(keys, [.mute])
+    }
+
+    func testDragBatchesShrinkNearTheRequestedLevel() {
+        XCTAssertEqual(CECVolumeSession.burstSize(distance: 0, step: 3), 0)
+        XCTAssertEqual(CECVolumeSession.burstSize(distance: 1, step: 3), 1)
+        XCTAssertEqual(CECVolumeSession.burstSize(distance: 7, step: 3), 2)
+        XCTAssertEqual(CECVolumeSession.burstSize(distance: 7, step: 4), 1)
+        XCTAssertEqual(CECVolumeSession.burstSize(distance: 100, step: 1), 8)
+    }
 }
