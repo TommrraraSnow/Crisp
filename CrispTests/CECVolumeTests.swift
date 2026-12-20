@@ -109,14 +109,24 @@ final class CECVolumeTests: XCTestCase {
         XCTAssertEqual(CECVolumeSession.onReadFailure(confirmed: nil, misses: 1), .unsupported)
         XCTAssertEqual(CECVolumeSession.onReadFailure(confirmed: last, misses: 1), .retry(350))
         XCTAssertEqual(CECVolumeSession.onReadFailure(confirmed: last, misses: 3), .retry(2_000))
-        XCTAssertEqual(CECVolumeSession.onReadFailure(confirmed: last, misses: 4), .keepLevel(last))
-        XCTAssertEqual(CECVolumeSession.onReadFailure(confirmed: last, misses: 100), .keepLevel(last))
+        XCTAssertEqual(CECVolumeSession.onReadFailure(confirmed: last, misses: 4), .stop)
+        XCTAssertEqual(CECVolumeSession.onReadFailure(confirmed: last, misses: 100), .stop)
+    }
+
+    func testLimitPressCannotCancelADragToTheSameLimit() {
+        XCTAssertTrue(CECVolumeSession.atLimit(.up, level: 100))
+        XCTAssertTrue(CECVolumeSession.atLimit(.down, level: 0))
+        XCTAssertFalse(CECVolumeSession.atLimit(.down, level: 100))
+        XCTAssertFalse(CECVolumeSession.atLimit(.up, level: 0))
+        XCTAssertFalse(CECVolumeSession.atLimit(.mute, level: 100))
+        XCTAssertFalse(CECVolumeSession.atLimit(.up, level: 99))
     }
 
     func testWheelBacklogIsBoundedAndReversesImmediately() {
         var keys: [CECVolume.Key] = []
         for _ in 0..<20 { CECVolumeSession.enqueue(.up, in: &keys) }
         XCTAssertEqual(keys, [.up, .up, .up])
+        XCTAssertFalse(CECVolumeSession.enqueue(.up, in: &keys))
         CECVolumeSession.enqueue(.down, in: &keys)
         XCTAssertEqual(keys, [.down])
         CECVolumeSession.enqueue(.mute, in: &keys)

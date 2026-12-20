@@ -137,6 +137,7 @@ final class VolumeService: ObservableObject {
                 display.usesCECVolume = true
                 display.cecMuted = status.muted
                 display.volume = Double(status.level)
+                display.cecTarget = nil
                 display.volumeSupported = true
             }
         }
@@ -197,22 +198,35 @@ final class VolumeService: ObservableObject {
     func setVolume(_ percent: Double, for display: DisplayInfo) {
         guard display.volumeSupported else { return }
         let clamped = max(0.0, min(100.0, percent))
-        display.volume = clamped
         if display.usesCECVolume {
-            cec[display.displayID]?.submit(.target(Int(clamped.rounded())))
+            let target = Int(clamped.rounded())
+            display.cecTarget = target
+            cec[display.displayID]?.submit(.target(target))
             return
         }
+        display.volume = clamped
         pending[display.displayID] = clamped
         pump(for: display.displayID)
     }
 
+    func beginVolumeDrag(for display: DisplayInfo) {
+        if display.usesCECVolume { cec[display.displayID]?.cancelTarget() }
+    }
+
     func stepVolume(for display: DisplayInfo, up: Bool, fine: Bool) {
         if display.usesCECVolume {
-            // One remote press per key, even if the TV steps by several percent.
+            guard let session = cec[display.displayID] else { return }
+            let key: CECVolume.Key = up ? .up : .down
+            let shown = display.sliderVolume
+            if CECVolumeSession.atLimit(key, level: Int(shown.rounded())) {
+                session.submit(.read)
+                return
+            }
+            guard session.submit(.key(key)) else { return }
+            display.cecTarget = nil
             display.cecMuted = false
-            let step = Double(cec[display.displayID]?.step ?? 1)
-            display.volume = min(100, max(0, display.volume + (up ? step : -step)))
-            cec[display.displayID]?.submit(.key(up ? .up : .down))
+            let step = Double(session.step)
+            display.volume = min(100, max(0, shown + (up ? step : -step)))
         } else {
             setVolume(BrightnessKeySteps.next(from: display.volume, up: up, fine: fine), for: display)
         }
@@ -222,6 +236,7 @@ final class VolumeService: ObservableObject {
     /// 25 if there is none); otherwise remember the level and drop to zero.
     func toggleMute(for display: DisplayInfo) {
         if display.usesCECVolume {
+            display.cecTarget = nil
             display.cecMuted.toggle()
             cec[display.displayID]?.submit(.key(.mute))
             return

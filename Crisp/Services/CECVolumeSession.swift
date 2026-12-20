@@ -23,6 +23,8 @@ final class CECVolumeSession {
     private var confirmed: Status?
     private var missedReads = 0
     private var verifyingBurst = false
+    private var recovering = false
+    private var generation = 0
     private var pendingKeys: [Key] = []
     private var target: Int?
     private var deadline = ContinuousClock.now
@@ -44,32 +46,63 @@ final class CECVolumeSession {
         target = nil
     }
 
-    func submit(_ request: Request) {
-        guard !invalidated else { return }
+    // A new drag supersedes both queued buttons and the previous destination.
+    // Finish the release of a key already on the wire, then remeasure.
+    func cancelTarget() {
+        generation &+= 1
+        target = nil
+        pendingKeys.removeAll()
+        retargeted = sent > 0
+        verifyingBurst = false
+        missedReads = 0
+        recovering = false
+    }
+
+    @discardableResult
+    func submit(_ request: Request) -> Bool {
+        guard !invalidated else { return false }
         switch request {
         case .read:
-            guard !busy, timer == nil else { return }
+            guard !busy, timer == nil else { return false }
             read()
         case .key(let key):
+            // "+" at a pending 100% must not cancel the remaining steps.
+            if Self.atLimit(key, level: target ?? (sent == 0 ? confirmed?.level : nil)) {
+                if !busy && timer == nil && target == nil { read() }
+                return false
+            }
+            guard Self.enqueue(key, in: &pendingKeys) else { return false }
             target = nil
-            Self.enqueue(key, in: &pendingKeys)
+            recovering = false
             deadline = .now + .milliseconds(750)
             if !busy { advance() }
         case .target(let value):
-            pendingKeys.removeAll()
-            if sent > 0 && value != target { retargeted = true }
+            guard target != value else { return false }
+            cancelTarget()
             target = value
             deadline = .now + .seconds(15)
             // A fresh baseline also picks up changes from the physical remote.
             // During a drag overwrite the destination, never queue the old one.
-            if !busy && timer == nil { read() }
+            if !busy {
+                timer?.cancel()
+                timer = nil
+                if sent > 0 { scheduleRead(after: 620) } else { read() }
+            }
         }
+        return true
     }
 
-    nonisolated static func enqueue(_ key: Key, in keys: inout [Key]) {
+    nonisolated static func atLimit(_ key: Key, level: Int?) -> Bool {
+        (key == .up && level == 100) || (key == .down && level == 0)
+    }
+
+    @discardableResult
+    nonisolated static func enqueue(_ key: Key, in keys: inout [Key]) -> Bool {
         if key == .mute || keys.last != key { keys.removeAll() }
         // Do not leave seconds of extra volume changes after the wheel stops.
-        if keys.count < 3 { keys.append(key) }
+        guard keys.count < 3 else { return false }
+        keys.append(key)
+        return true
     }
 
     /// Use a conservative first estimate and adapt to the reported change.
@@ -91,7 +124,7 @@ final class CECVolumeSession {
             return nil
         }
         if !pendingKeys.isEmpty { return pendingKeys.removeFirst() }
-        guard let target, let current = confirmed?.level else { return nil }
+        guard !retargeted, let target, let current = confirmed?.level else { return nil }
         let key: Key = current < target ? .up : .down
         guard direction == nil || direction == key,
               sent < Self.burstSize(distance: abs(target - current), step: step) else { return nil }
@@ -143,10 +176,22 @@ final class CECVolumeSession {
 
     private func read() {
         busy = true
+        let revision = generation
+        let afterBurst = sent > 1
         queue.async { [controller, weak self] in
             guard self != nil else { return }
-            let result = try? Self.wire(controller).status()
-            DispatchQueue.main.async { [weak self] in self?.received(result) }
+            let result = try? Self.wire(controller).status(afterBurst: afterBurst)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.invalidated else { return }
+                self.busy = false
+                // An older read must never move the thumb or decide the next
+                // key direction after the user has picked a new destination.
+                if revision != self.generation {
+                    if !self.pendingKeys.isEmpty { self.advance() } else { self.read() }
+                } else {
+                    self.received(result)
+                }
+            }
         }
     }
 
@@ -156,22 +201,20 @@ final class CECVolumeSession {
     enum ReadFailure: Equatable {
         case unsupported
         case retry(Int)
-        case keepLevel(Status)
+        case stop
     }
 
     nonisolated static func onReadFailure(confirmed: Status?, misses: Int) -> ReadFailure {
-        guard let confirmed else { return .unsupported }
+        guard confirmed != nil else { return .unsupported }
         switch misses {
         case 1: return .retry(350)
         case 2: return .retry(1_000)
         case 3: return .retry(2_000)
-        default: return .keepLevel(confirmed)
+        default: return .stop
         }
     }
 
     private func received(_ result: Status?) {
-        guard !invalidated else { return }
-        busy = false
         guard let result else {
             missedReads += 1
             switch Self.onReadFailure(confirmed: confirmed, misses: missedReads) {
@@ -184,29 +227,32 @@ final class CECVolumeSession {
                 } else {
                     scheduleRead(after: delay)
                 }
-            case .keepLevel(let last):
-                // No automatic presses based on stale state. The next slider
-                // edit starts with a fresh read, and remote keys remain usable.
+            case .stop:
+                // Keep the verified control, but never publish an old sample
+                // as the result of the current drag. One late read only.
                 target = nil
                 pendingKeys.removeAll()
                 direction = nil
                 retargeted = false
                 sent = 0
-                missedReads = 0
                 verifyingBurst = false
-                Self.log.notice("CEC audio status still unavailable, keeping the confirmed volume control")
-                update(last)
+                if !recovering {
+                    recovering = true
+                    Self.log.notice("CEC status delayed, stopped sending keys until a fresh report")
+                    scheduleRead(after: 2_000)
+                }
             }
             return
         }
         // Receivers can buffer several replies during fast wheel movement.
         // After congestion, recheck once after the burst before sending more.
-        if missedReads > 0 && sent > 0 && pendingKeys.isEmpty && !verifyingBurst {
+        if (missedReads > 0 || retargeted) && sent > 0 && pendingKeys.isEmpty && !verifyingBurst {
             verifyingBurst = true
             missedReads = 0
             scheduleRead(after: 650)
             return
         }
+        recovering = false
         verifyingBurst = false
         missedReads = 0
         if sent > 0, let old = confirmed?.level, let direction, direction != .mute {

@@ -1,10 +1,7 @@
 import SwiftUI
 
-/// Speaker volume slider for external monitors with DDC volume (VCP 0x62),
-/// shown under the brightness slider only once the probe confirmed support
-/// (issue #23). Writes go through VolumeService's coalesced writer, so drags
-/// don't flood the I2C bus that brightness shares. No click-glide like the
-/// brightness slider: audio has no reason to fade, a jump is correct.
+/// DDC writes coalesce during a drag. CEC uses relative presses, so commit
+/// only the final destination and dim the track until the TV confirms it.
 struct VolumeSliderView: View {
     @ObservedObject var display: DisplayInfo
     @State private var localVolume: Double = 0
@@ -16,16 +13,21 @@ struct VolumeSliderView: View {
 
             Slider(value: $localVolume, in: 0...100) { editing in
                 isDragging = editing
-                if !editing {
+                if editing {
+                    VolumeService.shared.beginVolumeDrag(for: display)
+                } else {
                     VolumeService.shared.setVolume(localVolume, for: display)
                 }
             }
             // Same size as the brightness slider above it (docs/ui-notes.md).
             .controlSize(SystemLook.isMacOS27OrLater ? .regular : .small)
+            .opacity(display.cecTarget == nil || isDragging ? 1 : 0.65)
             .accessibilityLabel("Speaker volume")
             .accessibilityValue("\(Int(localVolume))%")
             .onChange(of: localVolume) { _, newValue in
-                guard isDragging else { return }
+                // A CEC slider controls relative keys. Passing intermediate
+                // positions during a reverse drag can keep turning the TV up.
+                guard isDragging, !display.usesCECVolume else { return }
                 VolumeService.shared.setVolume(newValue, for: display)
             }
 
@@ -33,11 +35,15 @@ struct VolumeSliderView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        .task(id: display.displayID) { localVolume = display.volume }
-        .onChange(of: display.volume) { _, newValue in
+        .task(id: display.displayID) { localVolume = display.sliderVolume }
+        .onChange(of: display.sliderVolume) { _, newValue in
             // External change (volume keys, a probe adopting the OSD level).
             if !isDragging && abs(newValue - localVolume) >= 0.1 {
-                localVolume = newValue
+                if display.usesCECVolume {
+                    withAnimation(.easeOut(duration: 0.18)) { localVolume = newValue }
+                } else {
+                    localVolume = newValue
+                }
             }
         }
     }
@@ -88,7 +94,7 @@ struct CombinedVolumeSliderView: View {
     private var averageVolume: Double {
         let speakers = speakers
         guard !speakers.isEmpty else { return 0 }
-        return speakers.map(\.volume).reduce(0, +) / Double(speakers.count)
+        return speakers.map(\.sliderVolume).reduce(0, +) / Double(speakers.count)
     }
 
     var body: some View {
@@ -97,7 +103,11 @@ struct CombinedVolumeSliderView: View {
 
             Slider(value: $localVolume, in: 0...100) { editing in
                 isDragging = editing
-                if !editing { setAll(localVolume) }
+                if editing {
+                    for display in speakers { VolumeService.shared.beginVolumeDrag(for: display) }
+                } else {
+                    setAll(localVolume)
+                }
             }
             .controlSize(SystemLook.isMacOS27OrLater ? .regular : .small)
             .accessibilityLabel("Combined speaker volume")
@@ -131,7 +141,7 @@ struct CombinedVolumeSliderView: View {
     }
 
     private func setAll(_ volume: Double) {
-        for display in speakers {
+        for display in speakers where !isDragging || !display.usesCECVolume {
             VolumeService.shared.setVolume(volume, for: display)
         }
     }
@@ -145,6 +155,6 @@ private struct VolumeProbe: View {
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
-            .onChange(of: display.volume) { _, _ in onChange() }
+            .onChange(of: display.sliderVolume) { _, _ in onChange() }
     }
 }

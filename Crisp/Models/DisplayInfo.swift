@@ -26,7 +26,13 @@ class DisplayInfo: ObservableObject, Identifiable {
     /// DDC or CEC speaker volume 0–100. Meaningful only while volumeSupported.
     @Published var volume: Double = 0
     /// Never persisted. CEC needs a fresh TV reply on each connection.
-    var usesCECVolume = false
+    var usesCECVolume = false {
+        didSet { if !usesCECVolume { cecTarget = nil } }
+    }
+    /// A slider destination isn't a TV measurement. Keep the thumb under the
+    /// user's control while hardware feedback catches up.
+    @Published var cecTarget: Int?
+    var sliderVolume: Double { cecTarget.map(Double.init) ?? volume }
     var cecMuted = false
     /// Gates the volume slider and key routing.
     @Published var volumeSupported: Bool = false

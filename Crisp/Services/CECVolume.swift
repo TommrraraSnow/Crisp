@@ -86,20 +86,22 @@ struct CECVolume {
         Thread.sleep(forTimeInterval: 0.04)
     }
 
-    func status() throws -> Status {
+    func status(afterBurst: Bool = false) throws -> Status {
+        // A receiver can spend seconds processing the queued keys. Wait for
+        // its reply rather than piling up duplicate queries behind them.
         // macOS can consume the receive IRQ before we see it. If the last
         // packet already holds a level, get a different, read-only reply
         // first. Re-reading an unchanged buffer is never proof of life.
         if try io.read(0x3010, count: 2) == [source, 0x7a] {
             try send([0x8f]) // Give Device Power Status, no power change.
-            let deadline = ContinuousClock.now + .milliseconds(450)
+            let deadline = ContinuousClock.now + .milliseconds(afterBurst ? 2_200 : 450)
             while try io.read(0x3010, count: 2) == [source, 0x7a] {
                 guard .now < deadline else { throw Failure.noReply }
                 Thread.sleep(forTimeInterval: 0.01)
             }
         }
         try send([0x71]) // Give Audio Status
-        let end = ContinuousClock.now + .milliseconds(700)
+        let end = ContinuousClock.now + .milliseconds(afterBurst ? 2_200 : 700)
         repeat {
             let info = try byte(0x3002)
             let frame = try io.read(0x3010, count: 3)
